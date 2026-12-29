@@ -56,7 +56,7 @@ $("login").onsubmit = async e => {
   e.preventDefault();
   $("err").textContent = "";
   try { await signInWithEmailAndPassword(auth, $("email").value, $("pass").value); }
-  catch { $("err").textContent = "ইমেইল বা পাসওয়ার্ড ভুল, অথবা ইন্টারনেট নেই।"; }
+    catch (err) { $("err").textContent = err.code; }
 };
 
 onAuthStateChanged(auth, user => {
