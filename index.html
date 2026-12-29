@@ -71,4 +71,20 @@ onAuthStateChanged(auth, user => {
   onChildAdded(query(ref(db, "messages"), limitToLast(200)), snap => {
     const m = snap.val(), d = document.createElement("div");
     d.className = "m" + (m.uid === user.uid ? " me" : "");
-    d.textCon
+        d.textContent = m.text;
+    $("log").append(d);
+    $("log").scrollTop = $("log").scrollHeight;
+  }, () => $("err").textContent = "অনুমতি নেই। Rules-এ UID ঠিক আছে কিনা দেখুন।");
+
+  $("send").onsubmit = async e => {
+    e.preventDefault();
+    const text = $("text").value.trim();
+    if (!text) return;
+    $("text").value = "";
+    try { await push(ref(db, "messages"), { uid: user.uid, text }); }
+    catch { $("text").value = text; $("err").textContent = "মেসেজ যায়নি।"; }
+  };
+});
+</script>
+</body>
+</html>
