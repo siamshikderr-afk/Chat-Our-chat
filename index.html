@@ -34,6 +34,14 @@ header button{background:none;color:#0866ff;padding:6px}
 #send{align-items:center}
 #text{background:#8882;border:0}
 #send button{background:none;color:#0866ff;font-weight:700;padding:6px}
+.col{display:flex;flex-direction:column;align-items:flex-start;max-width:80%;min-width:0}
+.mine .col{align-items:flex-end}
+.col .m{max-width:100%;cursor:pointer}
+.rx:not(:empty){font-size:14px;background:#8882;border-radius:12px;padding:0 8px}
+.pick{display:flex;gap:2px;background:#8882;border-radius:20px;padding:2px 6px}
+.pick button{background:none;border:0;padding:4px 6px;font-size:22px;cursor:pointer}
+.seen{font-size:11px;opacity:.7}
+#typing{padding:0 14px;font-size:13px;opacity:.7;min-height:20px}
 </style>
 </head>
 <body>
@@ -45,6 +53,7 @@ header button{background:none;color:#0866ff;padding:6px}
 <div id="chat">
   <header><div class="av" id="hav">💬</div><b id="title">আমাদের চ্যাট</b><button id="myname" type="button">আমার নাম</button></header>
   <div id="log"></div>
+  <div id="typing" aria-live="polite"></div>
   <form id="send"><label id="pick" aria-label="ছবি পাঠান">📷<input id="photo" type="file" accept="image/*" hidden></label><input id="text" placeholder="মেসেজ লিখুন" maxlength="2000" autocomplete="off"><button>পাঠান</button></form>
 </div>
 <p id="err"></p>
@@ -52,7 +61,7 @@ header button{background:none;color:#0866ff;padding:6px}
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, signInWithEmailAndPassword, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getDatabase, ref, push, onChildAdded, query, limitToLast } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { getDatabase, ref, push, onChildAdded, query, limitToLast, onValue, set, remove, onDisconnect } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
 // ↓↓↓ এখানে আপনার Firebase কনফিগ বসান ↓↓↓
 const firebaseConfig = {
@@ -87,6 +96,69 @@ onAuthStateChanged(auth, user => {
     const n = prompt("আপনার নাম লিখুন", name);
     if (n !== null) { name = n.trim().slice(0, 30); localStorage.setItem("name", name); }
   };
+  const rows = new Map();
+  let seen = {}, reacts = {}, latest = 0, timer, lastSent = 0;
+  const denied = () => $("err").textContent = "অনুমতি নেই। Rules-এ typing, seen, reactions যোগ করুন।";
+  const myTyping = ref(db, "typing/" + user.uid);
+
+  const paint = () => {
+    let lastMine;
+    rows.forEach((r, key) => {
+      const count = {};
+      Object.values(reacts[key] || {}).forEach(e => count[e] = (count[e] || 0) + 1);
+      r.rx.textContent = Object.entries(count).map(([e, n]) => n > 1 ? e + " " + n : e).join(" ");
+      r.seen.textContent = "";
+      if (r.mine) lastMine = r;
+    });
+    if (lastMine && Object.entries(seen).some(([uid, at]) => uid !== user.uid && at >= lastMine.at))
+      lastMine.seen.textContent = "দেখেছে";
+  };
+
+  const markSeen = () => {
+    if (document.visibilityState === "visible" && latest)
+      set(ref(db, "seen/" + user.uid), latest).catch(denied);
+  };
+  document.addEventListener("visibilitychange", markSeen);
+  onValue(ref(db, "seen"), s => { seen = s.val() || {}; paint(); }, denied);
+  onValue(ref(db, "reactions"), s => { reacts = s.val() || {}; paint(); }, denied);
+
+  const stopTyping = () => { clearTimeout(timer); lastSent = 0; remove(myTyping).catch(denied); };
+  $("text").oninput = () => {
+    if (!$("text").value.trim()) return stopTyping();
+    clearTimeout(timer);
+    timer = setTimeout(stopTyping, 3000);
+    if (Date.now() - lastSent > 2000) {
+      lastSent = Date.now();
+      onDisconnect(myTyping).remove().catch(denied);
+      set(myTyping, { name, at: lastSent }).catch(denied);
+    }
+  };
+  onValue(ref(db, "typing"), s => {
+    const other = Object.entries(s.val() || {}).find(([uid]) => uid !== user.uid);
+    $("typing").textContent = other ? (other[1].name || "কেউ") + " লিখছে…" : "";
+  }, denied);
+
+  const openPicker = (key, col) => {
+    const old = col.querySelector(".pick");
+    document.querySelectorAll(".pick").forEach(p => p.remove());
+    if (old) return;
+    const box = document.createElement("div");
+    box.className = "pick";
+    ["❤️", "😂", "😮", "😢", "😡", "👍"].forEach(emoji => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = emoji;
+      b.onclick = () => {
+        const r = ref(db, "reactions/" + key + "/" + user.uid);
+        (reacts[key]?.[user.uid] === emoji ? remove(r) : set(r, emoji)).catch(denied);
+        box.remove();
+      };
+      box.append(b);
+    });
+    col.append(box);
+    box.scrollIntoView({ block: "nearest" });
+  };
+
   onChildAdded(query(ref(db, "messages"), limitToLast(100)), snap => {
     const m = snap.val(), d = document.createElement("div");
     d.className = "m" + (m.uid === user.uid ? " me" : "");
@@ -111,8 +183,17 @@ onAuthStateChanged(auth, user => {
       row.append(a);
       if (m.name) { $("title").textContent = m.name; $("hav").textContent = a.textContent; }
     }
-    row.append(d);
+    const col = document.createElement("div"), rx = document.createElement("div"), sn = document.createElement("div");
+    col.className = "col";
+    rx.className = "rx";
+    sn.className = "seen";
+    d.onclick = () => openPicker(snap.key, col);
+    col.append(d, rx, sn);
+    row.append(col);
+    rows.set(snap.key, { mine, at: m.at || 0, rx, seen: sn });
     $("log").append(row);
+    paint();
+    if (!mine && m.at > latest) { latest = m.at; markSeen(); }
     $("log").scrollTop = $("log").scrollHeight;
   }, () => $("err").textContent = "অনুমতি নেই। Rules-এ UID ঠিক আছে কিনা দেখুন।");
 
@@ -138,6 +219,7 @@ onAuthStateChanged(auth, user => {
     const text = $("text").value.trim();
     if (!text) return;
     $("text").value = "";
+    stopTyping();
     try { await push(ref(db, "messages"), { uid: user.uid, text, name, at: Date.now() }); }
     catch { $("text").value = text; $("err").textContent = "মেসেজ যায়নি।"; }
   };
