@@ -55,6 +55,24 @@ header button{background:none;color:#0866ff;padding:6px}
 #replying{display:flex;gap:8px;align-items:center;padding:0 14px;font-size:13px}
 #replying[hidden]{display:none}
 #replying span{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.m.sticker{background:none;font-size:72px;line-height:1.2;padding:0}
+.m.sticker small{font-size:11px;color:CanvasText}
+.m img{-webkit-touch-callout:none;user-select:none}
+#panel{height:220px;flex:none;overflow-y:auto;border-top:1px solid #8884}
+#panel[hidden],#lock[hidden],#viewer[hidden]{display:none}
+#tabs{display:flex;gap:8px;padding:8px 12px;position:sticky;top:0;background:Canvas}
+#tabs button{background:#8882;color:CanvasText}
+#tabs button.on{background:#0866ff;color:#fff}
+#items{display:flex;flex-wrap:wrap;justify-content:center}
+#items button{background:none;padding:4px 6px;font-size:28px}
+#items.big button{font-size:52px;padding:6px 10px}
+#send #moai{font-size:24px;padding:0}
+#lock{position:fixed;inset:0;z-index:20;background:Canvas;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px}
+#pin{width:11rem;text-align:center;font-size:28px;letter-spacing:12px}
+#lock button{background:none;color:#0866ff}
+#viewer{position:fixed;inset:0;z-index:10;background:#000;display:flex;align-items:center;justify-content:center;overflow:hidden;touch-action:none}
+#viewer img{max-width:100%;max-height:100%}
+#viewer button{position:absolute;top:12px;right:12px;background:#0009;font-size:20px}
 </style>
 </head>
 <body>
@@ -64,17 +82,20 @@ header button{background:none;color:#0866ff;padding:6px}
   <button>Log in</button>
 </form>
 <div id="chat">
-  <header><div class="av" id="hav">💬</div><b id="title">Our chat</b><button id="myname" type="button">My name</button></header>
+  <header><div class="av" id="hav">💬</div><b id="title">Our chat</b><button id="myname" type="button">My name</button><button id="setpin" type="button">PIN</button></header>
   <div id="log"></div>
   <div id="typing" aria-live="polite"></div>
   <div id="replying" hidden><span></span><button type="button" aria-label="Cancel reply">✕</button></div>
-  <form id="send"><label id="pick" aria-label="Send photo">📷<input id="photo" type="file" accept="image/*" hidden></label><input id="text" placeholder="Type a message" maxlength="2000" autocomplete="off"><button onmousedown="event.preventDefault()">Send</button></form>
+  <form id="send"><label id="pick" aria-label="Send photo">📷<input id="photo" type="file" accept="image/*" hidden></label><input id="text" placeholder="Type a message" maxlength="2000" autocomplete="off"><button id="moai" type="button" aria-label="Stickers and emoji">🗿</button><button onmousedown="event.preventDefault()">Send</button></form>
+  <div id="panel" hidden><div id="tabs"><button type="button" class="on">Stickers</button><button type="button">Emoji</button></div><div id="items"></div></div>
 </div>
 <p id="err"></p>
+<div id="viewer" hidden><img alt="Photo"><button type="button" aria-label="Close">✕</button></div>
+<div id="lock" hidden><b></b><input id="pin" type="password" inputmode="numeric" maxlength="4" autocomplete="off" aria-label="PIN"><span id="pinmsg"></span><button type="button" id="forgot">Forgot PIN?</button><button type="button" id="pincancel">Cancel</button></div>
 
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getAuth, signInWithEmailAndPassword, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { getDatabase, ref, push, onChildAdded, onChildChanged, query, limitToLast, onValue, set, remove, onDisconnect } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
 // ↓↓↓ Your Firebase config ↓↓↓
@@ -100,11 +121,88 @@ $("login").onsubmit = async e => {
   catch { $("err").textContent = "Wrong email or password, or no internet."; }
 };
 
+// PIN lock (saved on this phone only)
+let mode = "", first = "", picking = false;
+const savedPin = () => localStorage.getItem("pin");
+const showLock = m => {
+  mode = m; first = "";
+  $("lock").hidden = false;
+  $("viewer").hidden = true;
+  $("chat").inert = true;
+  $("lock").firstElementChild.textContent = m === "open" ? "Enter PIN" : "Set a 4-digit PIN";
+  $("pin").value = $("pinmsg").textContent = "";
+  $("forgot").hidden = m !== "open";
+  $("pincancel").hidden = m !== "change";
+  $("pin").focus();
+};
+const unlock = () => {
+  mode = "";
+  $("lock").hidden = true;
+  $("chat").inert = false;
+  document.dispatchEvent(new Event("visibilitychange"));
+};
+$("pin").oninput = () => {
+  const v = $("pin").value = $("pin").value.replace(/\D/g, "");
+  if (v.length < 4) return;
+  $("pin").value = "";
+  if (mode === "open") {
+    if (v === savedPin()) unlock(); else $("pinmsg").textContent = "Wrong PIN";
+  } else if (!first) {
+    first = v;
+    $("pinmsg").textContent = "Enter it again";
+  } else if (v === first) {
+    localStorage.setItem("pin", v);
+    unlock();
+  } else {
+    first = "";
+    $("pinmsg").textContent = "PINs did not match. Try again.";
+  }
+};
+$("pincancel").onclick = unlock;
+$("forgot").onclick = async () => {
+  if (!confirm("Log out and set a new PIN after logging in?")) return;
+  await signOut(auth);
+  localStorage.removeItem("pin");
+  location.reload();
+};
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") {
+    if (auth.currentUser && savedPin() && !picking) showLock("open");
+  } else picking = false;
+});
+
+// Photo viewer with pinch zoom
+const view = $("viewer"), big = view.querySelector("img"), points = new Map();
+let scale = 1, x = 0, y = 0;
+const draw = () => big.style.transform = `translate(${x}px,${y}px) scale(${scale})`;
+const openPhoto = src => { big.src = src; scale = 1; x = y = 0; points.clear(); draw(); view.hidden = false; };
+view.querySelector("button").onclick = () => view.hidden = true;
+view.onpointerdown = e => points.set(e.pointerId, e);
+view.onpointerup = view.onpointercancel = view.onpointerleave = e => points.delete(e.pointerId);
+view.onpointermove = e => {
+  const old = points.get(e.pointerId);
+  if (!old) return;
+  const other = [...points.values()].find(p => p.pointerId !== e.pointerId);
+  if (other) {
+    const gap = p => Math.hypot(p.clientX - other.clientX, p.clientY - other.clientY);
+    scale = Math.min(5, Math.max(1, scale * gap(e) / (gap(old) || 1)));
+    if (scale === 1) x = y = 0;
+  } else if (scale > 1) {
+    x += e.clientX - old.clientX;
+    y += e.clientY - old.clientY;
+  }
+  points.set(e.pointerId, e);
+  draw();
+};
+
 onAuthStateChanged(auth, user => {
   if (!user || started) return;
   started = true;
   $("login").style.display = "none";
   $("chat").style.display = "flex";
+  showLock(savedPin() ? "open" : "new");
+  $("setpin").onclick = () => showLock("change");
+  $("pick").onclick = () => picking = true;
   let name = localStorage.getItem("name") || "";
   $("myname").onclick = () => {
     const n = prompt("Enter your name", name);
@@ -131,7 +229,7 @@ onAuthStateChanged(auth, user => {
   };
 
   const markSeen = () => {
-    if (document.visibilityState === "visible" && latest)
+    if (document.visibilityState === "visible" && latest && !mode)
       set(ref(db, "seen/" + user.uid), latest).catch(denied);
   };
   document.addEventListener("visibilitychange", markSeen);
@@ -220,6 +318,7 @@ onAuthStateChanged(auth, user => {
 
   const fill = (d, m) => {
     d.textContent = "";
+    d.classList.toggle("sticker", !!m.sticker && !m.deleted);
     if (m.reply && !m.deleted) {
       const q = document.createElement("div");
       q.className = "quote";
@@ -231,6 +330,8 @@ onAuthStateChanged(auth, user => {
       const i = new Image();
       i.onload = () => $("log").scrollTop = $("log").scrollHeight;
       i.src = m.img;
+      i.onclick = e => { e.stopPropagation(); openPhoto(m.img); };
+      i.oncontextmenu = e => { e.preventDefault(); openPicker(d.dataset.key, d.parentElement); };
       d.append(i);
     } else d.append(m.text || "");
     if (m.at) {
@@ -243,6 +344,7 @@ onAuthStateChanged(auth, user => {
   onChildAdded(query(ref(db, "messages"), limitToLast(100)), snap => {
     const m = snap.val(), d = document.createElement("div");
     d.className = "m" + (m.uid === user.uid ? " me" : "");
+    d.dataset.key = snap.key;
     fill(d, m);
     const mine = m.uid === user.uid;
     const row = document.createElement("div");
@@ -276,6 +378,33 @@ onAuthStateChanged(auth, user => {
     document.querySelectorAll(".pick").forEach(p => p.remove());
     paint();
   });
+
+  const STICKERS = ["❤️","😂","🥰","😘","😭","😡","👍","👏","🙏","🎉","🔥","💔","🌹","🎂","😎","🤔","😴","🗿"];
+  const showItems = sticker => {
+    [...$("tabs").children].forEach((b, i) => b.className = (i === 0) === sticker ? "on" : "");
+    $("items").className = sticker ? "big" : "";
+    $("items").replaceChildren(...(sticker ? STICKERS : ALL).map(e => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = e;
+      b.onclick = async () => {
+        if (!sticker) { $("text").value = ($("text").value + e).slice(0, 2000); return; }
+        const reply = replyKey;
+        setReply(null);
+        $("text").blur();
+        $("panel").hidden = true;
+        try { await push(ref(db, "messages"), { uid: user.uid, text: e, sticker: true, name, at: Date.now(), ...(reply && { reply }) }); }
+        catch { $("err").textContent = "Sticker not sent."; }
+      };
+      return b;
+    }));
+  };
+  [...$("tabs").children].forEach((b, i) => b.onclick = () => showItems(i === 0));
+  $("moai").onclick = () => {
+    $("panel").hidden = !$("panel").hidden;
+    if (!$("panel").hidden) { $("text").blur(); showItems(true); }
+  };
+  $("text").onfocus = () => $("panel").hidden = true;
 
   $("photo").onchange = async () => {
     const file = $("photo").files[0];
