@@ -73,6 +73,14 @@ header button{background:none;color:#0866ff;padding:6px}
 #viewer{position:fixed;inset:0;z-index:10;background:#000;display:flex;align-items:center;justify-content:center;overflow:hidden;touch-action:none}
 #viewer img{max-width:100%;max-height:100%}
 #viewer button{position:absolute;top:12px;right:12px;background:#0009;font-size:20px}
+#call{position:fixed;inset:0;z-index:30;background:#111;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px}
+#call[hidden],#call [hidden]{display:none}
+#far{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+#near{position:absolute;top:12px;right:12px;width:28%;border-radius:12px}
+#callinfo{position:relative;font-size:20px;text-shadow:0 0 6px #000}
+#callbar{position:absolute;bottom:24px;display:flex;flex-wrap:wrap;justify-content:center;gap:10px}
+#call #end{background:#d92d20}
+#call #accept{background:#12873d}
 </style>
 </head>
 <body>
@@ -82,7 +90,7 @@ header button{background:none;color:#0866ff;padding:6px}
   <button>Log in</button>
 </form>
 <div id="chat">
-  <header><div class="av" id="hav">💬</div><b id="title">Our chat</b><button id="myname" type="button">My name</button><button id="setpin" type="button">PIN</button></header>
+  <header><div class="av" id="hav">💬</div><b id="title">Our chat</b><button id="myname" type="button">My name</button><button id="voice" type="button" aria-label="Voice call">📞</button><button id="video" type="button" aria-label="Video call">🎥</button><button id="setpin" type="button">PIN</button></header>
   <div id="log"></div>
   <div id="typing" aria-live="polite"></div>
   <div id="replying" hidden><span></span><button type="button" aria-label="Cancel reply">✕</button></div>
@@ -90,13 +98,15 @@ header button{background:none;color:#0866ff;padding:6px}
   <div id="panel" hidden><div id="tabs"><button type="button" class="on">Stickers</button><button type="button">Emoji</button></div><div id="items"></div></div>
 </div>
 <p id="err"></p>
+<div id="call" hidden><video id="far" autoplay playsinline></video><video id="near" autoplay playsinline muted></video><div id="callinfo"></div>
+<div id="callbar"><button type="button" id="accept">Answer</button><button type="button" id="mute">Mute</button><button type="button" id="cam">Camera off</button><button type="button" id="flip">Switch camera</button><button type="button" id="end">End</button></div></div>
 <div id="viewer" hidden><img alt="Photo"><button type="button" aria-label="Close">✕</button></div>
 <div id="lock" hidden><b></b><input id="pin" type="password" inputmode="numeric" maxlength="4" autocomplete="off" aria-label="PIN"><span id="pinmsg"></span><button type="button" id="forgot">Forgot PIN?</button><button type="button" id="pincancel">Cancel</button></div>
 
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getDatabase, ref, push, onChildAdded, onChildChanged, query, limitToLast, onValue, set, remove, onDisconnect } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { getDatabase, ref, push, onChildAdded, onChildChanged, query, limitToLast, onValue, set, remove, onDisconnect, update } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
 // ↓↓↓ Your Firebase config ↓↓↓
 const firebaseConfig = {
@@ -122,7 +132,7 @@ $("login").onsubmit = async e => {
 };
 
 // PIN lock (saved on this phone only)
-let mode = "", first = "", picking = false;
+let mode = "", first = "", picking = false, inCall = false;
 const savedPin = () => localStorage.getItem("pin");
 const showLock = m => {
   mode = m; first = "";
@@ -167,7 +177,7 @@ $("forgot").onclick = async () => {
 };
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") {
-    if (auth.currentUser && savedPin() && !picking) showLock("open");
+    if (auth.currentUser && savedPin() && !picking && !inCall) showLock("open");
   } else picking = false;
 });
 
@@ -405,6 +415,165 @@ onAuthStateChanged(auth, user => {
     if (!$("panel").hidden) { $("text").blur(); showItems(true); }
   };
   $("text").onfocus = () => $("panel").hidden = true;
+
+  // Voice and video calls (WebRTC, signalled through Firebase)
+  const callRef = ref(db, "call");
+  let data = null, pc = null, stream = null, callId = null, facing = "user", ringer, timeout;
+  const added = new Set();
+
+  const ring = on => {
+    clearInterval(ringer);
+    navigator.vibrate?.(0);
+    if (!on) return;
+    ringer = setInterval(() => {
+      navigator.vibrate?.(500);
+      try {
+        const a = ring.audio ||= new AudioContext(), o = a.createOscillator();
+        o.connect(a.destination);
+        o.start();
+        o.stop(a.currentTime + 0.4);
+      } catch {}
+    }, 1500);
+  };
+
+  const screen = (info, video, incoming) => {
+    inCall = true;
+    $("call").hidden = false;
+    $("callinfo").textContent = info;
+    $("accept").hidden = !incoming;
+    $("mute").hidden = incoming;
+    $("cam").hidden = $("flip").hidden = incoming || !video;
+    $("near").hidden = !video;
+    $("mute").textContent = "Mute";
+    $("cam").textContent = "Camera off";
+  };
+
+  const close = message => {
+    ring(false);
+    clearTimeout(timeout);
+    pc?.close();
+    stream?.getTracks().forEach(t => t.stop());
+    pc = stream = callId = null;
+    added.clear();
+    $("far").srcObject = $("near").srcObject = null;
+    $("call").hidden = true;
+    inCall = false;
+    $("err").textContent = message || "";
+    if (document.visibilityState === "hidden" && savedPin()) showLock("open");
+  };
+  const hangUp = message => {
+    onDisconnect(callRef).cancel();
+    if (data?.id === callId) remove(callRef).catch(denied);
+    close(message);
+  };
+
+  const setUp = async (id, video) => {
+    const media = await navigator.mediaDevices.getUserMedia({ audio: true, video: video && { facingMode: facing } });
+    if (callId !== id) { media.getTracks().forEach(t => t.stop()); return false; }
+    stream = media;
+    $("near").srcObject = media;
+    pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
+    media.getTracks().forEach(t => pc.addTrack(t, media));
+    pc.ontrack = e => $("far").srcObject = e.streams[0];
+    pc.onicecandidate = e => {
+      if (e.candidate && callId === id) push(ref(db, "call/ice/" + user.uid), { id, c: JSON.stringify(e.candidate) }).catch(denied);
+    };
+    pc.onconnectionstatechange = () => {
+      if (pc?.connectionState === "connected") { clearTimeout(timeout); $("callinfo").textContent = video ? "" : "Connected"; }
+      if (pc?.connectionState === "failed") hangUp("Could not connect. Try again on Wi-Fi.");
+    };
+    onDisconnect(callRef).remove().catch(denied);
+    return true;
+  };
+
+  const addIce = () => {
+    if (!pc?.remoteDescription) return;
+    Object.entries(data?.ice || {}).forEach(([uid, list]) => {
+      if (uid === user.uid) return;
+      Object.entries(list).forEach(([key, v]) => {
+        if (v.id !== callId || added.has(key)) return;
+        added.add(key);
+        pc.addIceCandidate(JSON.parse(v.c)).catch(() => {});
+      });
+    });
+  };
+
+  const start = async video => {
+    if (inCall) return;
+    if (data?.offer) { $("err").textContent = "A call is already going on."; return; }
+    const id = callId = String(Date.now());
+    facing = "user";
+    screen("Calling…", video, false);
+    try {
+      if (!await setUp(id, video)) return;
+      const offer = await pc.createOffer();
+      if (callId !== id) return;
+      await set(callRef, { id, from: user.uid, name, video, offer: offer.sdp });
+      if (callId !== id) return;
+      await pc.setLocalDescription(offer);
+      timeout = setTimeout(() => hangUp("No answer."), 45000);
+    } catch { if (callId === id) hangUp("Call failed. Allow microphone and camera."); }
+  };
+
+  $("voice").onclick = () => start(false);
+  $("video").onclick = () => start(true);
+  $("end").onclick = () => hangUp();
+  $("accept").onclick = async () => {
+    const id = callId, { video, offer } = data;
+    ring(false);
+    facing = "user";
+    screen("Connecting…", video, false);
+    try {
+      if (!await setUp(id, video)) return;
+      await pc.setRemoteDescription({ type: "offer", sdp: offer });
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      if (callId !== id) return;
+      await update(callRef, { answer: answer.sdp });
+      addIce();
+      $("far").play().catch(() => {});
+    } catch { if (callId === id) hangUp("Call failed. Allow microphone and camera."); }
+  };
+  $("mute").onclick = () => {
+    const t = stream?.getAudioTracks()[0];
+    if (t) { t.enabled = !t.enabled; $("mute").textContent = t.enabled ? "Mute" : "Unmute"; }
+  };
+  $("cam").onclick = () => {
+    const t = stream?.getVideoTracks()[0];
+    if (t) { t.enabled = !t.enabled; $("cam").textContent = t.enabled ? "Camera off" : "Camera on"; }
+  };
+  $("flip").onclick = async () => {
+    const old = stream?.getVideoTracks()[0];
+    if (!old) return;
+    facing = facing === "user" ? "environment" : "user";
+    old.stop();
+    try {
+      const t = (await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing } })).getVideoTracks()[0];
+      if (!stream) return t.stop();
+      stream.removeTrack(old);
+      stream.addTrack(t);
+      await pc.getSenders().find(x => x.track === old)?.replaceTrack(t);
+      $("near").srcObject = stream;
+    } catch { $("callinfo").textContent = "Could not switch camera."; }
+  };
+
+  onValue(callRef, s => {
+    data = s.val();
+    if (callId && data?.id !== callId) {
+      // Our own new call is not written yet while we are still preparing
+      if (pc?.localDescription || !$("accept").hidden || $("callinfo").textContent === "Connecting…") return close("Call ended.");
+      return;
+    }
+    if (!callId && data?.offer && data.from !== user.uid && !data.answer) {
+      callId = data.id;
+      screen((data.name || "Someone") + (data.video ? " is video calling…" : " is calling…"), data.video, true);
+      ring(true);
+    }
+    if (pc && data?.answer && data.from === user.uid && !pc.remoteDescription && pc.signalingState === "have-local-offer") {
+      pc.setRemoteDescription({ type: "answer", sdp: data.answer }).then(addIce).catch(() => {});
+    }
+    addIce();
+  }, denied);
 
   $("photo").onchange = async () => {
     const file = $("photo").files[0];
