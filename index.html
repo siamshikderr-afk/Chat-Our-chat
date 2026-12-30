@@ -1,6 +1,26 @@
 <!doctype html>
 <html lang="en">
 <head>
+  <script>
+(function () {
+  const Real = window.RTCPeerConnection;
+  const username = "8b10c36ce8cb3da6b36f6bbc";
+  const credential = "RbYvkTqUNuRX3F3k";
+  const iceServers = [
+    { urls: "stun:stun.relay.metered.ca:80" },
+    { urls: [
+        "turn:global.relay.metered.ca:80",
+        "turn:global.relay.metered.ca:80?transport=tcp",
+        "turn:global.relay.metered.ca:443",
+        "turns:global.relay.metered.ca:443?transport=tcp"
+      ], username, credential }
+  ];
+  window.RTCPeerConnection = function (config) {
+    return new Real(Object.assign({}, config, { iceServers }));
+  };
+  window.RTCPeerConnection.prototype = Real.prototype;
+})();
+  </script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ROOLSOL</title>
