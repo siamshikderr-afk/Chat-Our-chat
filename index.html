@@ -20,6 +20,20 @@ button{background:#0d6b58;color:#fff;border:0}
 .m img{display:block;max-width:100%;border-radius:10px}
 .m small{display:block;font-size:11px;opacity:.7;text-align:right}
 #pick{cursor:pointer;align-self:center;font-size:24px}#err{text-align:center;color:#d33;margin:0}
+header{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid #8884}
+header b{flex:1;font-size:18px}
+header button{background:none;color:#0866ff;padding:6px}
+.av{width:36px;height:36px;border-radius:50%;background:#7b61ff;color:#fff;display:flex;align-items:center;justify-content:center;flex:none}
+#log{gap:3px}
+.row{display:flex;align-items:flex-end;gap:8px}
+.row .av{width:28px;height:28px;font-size:13px}
+.row.mine{justify-content:flex-end}
+.m{border-radius:20px;background:#8882}
+.me,button{background:#0866ff}
+.me{color:#fff}
+#send{align-items:center}
+#text{background:#8882;border:0}
+#send button{background:none;color:#0866ff;font-weight:700;padding:6px}
 </style>
 </head>
 <body>
@@ -29,6 +43,7 @@ button{background:#0d6b58;color:#fff;border:0}
   <button>ঢুকুন</button>
 </form>
 <div id="chat">
+  <header><div class="av" id="hav">💬</div><b id="title">আমাদের চ্যাট</b><button id="myname" type="button">আমার নাম</button></header>
   <div id="log"></div>
   <form id="send"><label id="pick" aria-label="ছবি পাঠান">📷<input id="photo" type="file" accept="image/*" hidden></label><input id="text" placeholder="মেসেজ লিখুন" maxlength="2000" autocomplete="off"><button>পাঠান</button></form>
 </div>
@@ -67,6 +82,11 @@ onAuthStateChanged(auth, user => {
   started = true;
   $("login").style.display = "none";
   $("chat").style.display = "flex";
+  let name = localStorage.getItem("name") || "";
+  $("myname").onclick = () => {
+    const n = prompt("আপনার নাম লিখুন", name);
+    if (n !== null) { name = n.trim().slice(0, 30); localStorage.setItem("name", name); }
+  };
   onChildAdded(query(ref(db, "messages"), limitToLast(100)), snap => {
     const m = snap.val(), d = document.createElement("div");
     d.className = "m" + (m.uid === user.uid ? " me" : "");
@@ -81,7 +101,18 @@ onAuthStateChanged(auth, user => {
       t.textContent = new Date(m.at).toLocaleString("bn-BD", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
       d.append(t);
     }
-    $("log").append(d);
+    const mine = m.uid === user.uid;
+    const row = document.createElement("div");
+    row.className = "row" + (mine ? " mine" : "");
+    if (!mine) {
+      const a = document.createElement("div");
+      a.className = "av";
+      a.textContent = Array.from(String(m.name || "?"))[0];
+      row.append(a);
+      if (m.name) { $("title").textContent = m.name; $("hav").textContent = a.textContent; }
+    }
+    row.append(d);
+    $("log").append(row);
     $("log").scrollTop = $("log").scrollHeight;
   }, () => $("err").textContent = "অনুমতি নেই। Rules-এ UID ঠিক আছে কিনা দেখুন।");
 
@@ -97,7 +128,7 @@ onAuthStateChanged(auth, user => {
       c.width = Math.round(bmp.width * k);
       c.height = Math.round(bmp.height * k);
       c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
-      await push(ref(db, "messages"), { uid: user.uid, img: c.toDataURL("image/jpeg", 0.7), at: Date.now() });
+      await push(ref(db, "messages"), { uid: user.uid, img: c.toDataURL("image/jpeg", 0.7), name, at: Date.now() });
       $("err").textContent = "";
     } catch { $("err").textContent = "ছবি যায়নি।"; }
   };
@@ -107,7 +138,7 @@ onAuthStateChanged(auth, user => {
     const text = $("text").value.trim();
     if (!text) return;
     $("text").value = "";
-    try { await push(ref(db, "messages"), { uid: user.uid, text, at: Date.now() }); }
+    try { await push(ref(db, "messages"), { uid: user.uid, text, name, at: Date.now() }); }
     catch { $("text").value = text; $("err").textContent = "মেসেজ যায়নি।"; }
   };
 });
