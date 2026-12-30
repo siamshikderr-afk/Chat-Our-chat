@@ -75,11 +75,16 @@ header button{background:none;color:#0866ff;padding:6px}
 #viewer button{position:absolute;top:12px;right:12px;background:#0009;font-size:20px}
 #call{position:fixed;inset:0;z-index:30;background:#111;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px}
 #call[hidden],#call [hidden]{display:none}
-#far{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
-#near{position:absolute;top:12px;right:12px;width:28%;border-radius:12px}
-#callinfo{position:relative;font-size:20px;text-shadow:0 0 6px #000}
-#callbar{position:absolute;bottom:24px;display:flex;flex-wrap:wrap;justify-content:center;gap:10px}
-#call #end{background:#d92d20}
+#call video{position:absolute;touch-action:none}
+#call video.main{inset:0;width:100%;height:100%;object-fit:contain;z-index:1}
+#call video.mini{right:12px;bottom:120px;width:30%;aspect-ratio:3/4;object-fit:cover;border-radius:12px;z-index:2}
+#callinfo{position:absolute;top:24px;left:70px;right:70px;text-align:center;z-index:3;font-size:20px;text-shadow:0 0 6px #000;pointer-events:none}
+#callbar{position:absolute;bottom:calc(20px + env(safe-area-inset-bottom));z-index:3;display:flex;gap:14px;padding:12px 16px;background:#000b;border-radius:28px}
+#call button{width:56px;height:56px;padding:0;border-radius:50%;background:#333d;color:#fff;font-size:24px}
+#call button.off{background:#fff;text-decoration:line-through;color:#000}
+#call #flip{position:absolute;top:16px;right:12px;z-index:3}
+#call #end{background:#e5103a}
+#call #end span{display:inline-block;transform:rotate(135deg)}
 #call #accept{background:#12873d}
 </style>
 </head>
@@ -98,8 +103,9 @@ header button{background:none;color:#0866ff;padding:6px}
   <div id="panel" hidden><div id="tabs"><button type="button" class="on">Stickers</button><button type="button">Emoji</button></div><div id="items"></div></div>
 </div>
 <p id="err"></p>
-<div id="call" hidden><video id="far" autoplay playsinline></video><video id="near" autoplay playsinline muted></video><div id="callinfo"></div>
-<div id="callbar"><button type="button" id="accept">Answer</button><button type="button" id="mute">Mute</button><button type="button" id="cam">Camera off</button><button type="button" id="flip">Switch camera</button><button type="button" id="end">End</button></div></div>
+<div id="call" hidden><video id="far" class="main" autoplay playsinline></video><video id="near" class="mini" autoplay playsinline muted></video><div id="callinfo"></div>
+<button type="button" id="flip" aria-label="Switch camera">🔄</button>
+<div id="callbar"><button type="button" id="accept" aria-label="Answer">📞</button><button type="button" id="cam" aria-label="Camera on or off">📹</button><button type="button" id="snd" aria-label="Sound on or off">🔊</button><button type="button" id="mute" aria-label="Mute microphone">🎤</button><button type="button" id="end" aria-label="End call"><span>📞</span></button></div></div>
 <div id="viewer" hidden><img alt="Photo"><button type="button" aria-label="Close">✕</button></div>
 <div id="lock" hidden><b></b><input id="pin" type="password" inputmode="numeric" maxlength="4" autocomplete="off" aria-label="PIN"><span id="pinmsg"></span><button type="button" id="forgot">Forgot PIN?</button><button type="button" id="pincancel">Cancel</button></div>
 
@@ -436,6 +442,48 @@ onAuthStateChanged(auth, user => {
     }, 1500);
   };
 
+  // Drag, pinch to resize, tap to swap
+  const videos = [$("far"), $("near")];
+  const resetVideos = full => {
+    if (full) { $("far").className = "main"; $("near").className = "mini"; }
+    videos.forEach(v => { v.pos = { x: 0, y: 0, s: 1 }; v.points = new Map(); v.style.transform = ""; });
+  };
+  resetVideos(true);
+  videos.forEach(v => {
+    let moved = 0;
+    v.onpointerdown = e => {
+      if (!v.points.size) moved = 0; else moved = 99;
+      v.setPointerCapture(e.pointerId);
+      v.points.set(e.pointerId, e);
+    };
+    v.onpointermove = e => {
+      const old = v.points.get(e.pointerId);
+      if (!old) return;
+      const p = v.pos, other = [...v.points.values()].find(o => o.pointerId !== e.pointerId);
+      const dx = e.clientX - old.clientX, dy = e.clientY - old.clientY;
+      moved += Math.abs(dx) + Math.abs(dy);
+      if (other) {
+        const gap = o => Math.hypot(o.clientX - other.clientX, o.clientY - other.clientY);
+        p.s = Math.min(4, Math.max(0.4, p.s * gap(e) / (gap(old) || 1)));
+        p.x += dx / 2;
+        p.y += dy / 2;
+      } else { p.x += dx; p.y += dy; }
+      const cx = v.offsetLeft + v.offsetWidth / 2, cy = v.offsetTop + v.offsetHeight / 2;
+      p.x = Math.min(innerWidth - cx, Math.max(-cx, p.x));
+      p.y = Math.min(innerHeight - cy, Math.max(-cy, p.y));
+      v.style.transform = `translate(${p.x}px,${p.y}px) scale(${p.s})`;
+      v.points.set(e.pointerId, e);
+    };
+    v.onpointerup = e => {
+      v.points.delete(e.pointerId);
+      if (v.points.size || moved > 10 || $("near").hidden) return;
+      videos.forEach(o => o.className = o.className === "main" ? "mini" : "main");
+      resetVideos();
+    };
+    v.onpointercancel = e => v.points.delete(e.pointerId);
+  });
+  $("snd").onclick = () => $("snd").classList.toggle("off", $("far").muted = !$("far").muted);
+
   const screen = (info, video, incoming) => {
     inCall = true;
     $("call").hidden = false;
@@ -444,8 +492,10 @@ onAuthStateChanged(auth, user => {
     $("mute").hidden = incoming;
     $("cam").hidden = $("flip").hidden = incoming || !video;
     $("near").hidden = !video;
-    $("mute").textContent = "Mute";
-    $("cam").textContent = "Camera off";
+    $("snd").hidden = incoming;
+    $("far").muted = false;
+    ["mute", "cam", "snd"].forEach(i => $(i).classList.remove("off"));
+    resetVideos(true);
   };
 
   const close = message => {
@@ -536,11 +586,11 @@ onAuthStateChanged(auth, user => {
   };
   $("mute").onclick = () => {
     const t = stream?.getAudioTracks()[0];
-    if (t) { t.enabled = !t.enabled; $("mute").textContent = t.enabled ? "Mute" : "Unmute"; }
+    if (t) { t.enabled = !t.enabled; $("mute").classList.toggle("off", !t.enabled); }
   };
   $("cam").onclick = () => {
     const t = stream?.getVideoTracks()[0];
-    if (t) { t.enabled = !t.enabled; $("cam").textContent = t.enabled ? "Camera off" : "Camera on"; }
+    if (t) { t.enabled = !t.enabled; $("cam").classList.toggle("off", !t.enabled); }
   };
   $("flip").onclick = async () => {
     const old = stream?.getVideoTracks()[0];
